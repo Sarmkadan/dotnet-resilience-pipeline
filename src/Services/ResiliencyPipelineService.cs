@@ -141,6 +141,17 @@ public sealed class ResiliencyPipelineService : IPipelineMetrics
     /// <summary>
     /// Executes an operation through the complete resilience pipeline.
     /// </summary>
+    /// <remarks>
+    /// <para>Exception contract:</para>
+    /// <list type="bullet">
+    /// <item><description>Exceptions thrown by <paramref name="operation"/> are never wrapped. Policy outcomes
+    /// (for example <see cref="MaxRetriesExceededException"/>) are thrown as-is, and any other exception is returned
+    /// unchanged in <see cref="PolicyResult{T}.Exception"/>.</description></item>
+    /// <item><description>Pipeline-internal failures (a misconfigured policy, or a policy that throws before the operation
+    /// runs) are thrown as <see cref="PipelineExecutionException"/>, with the original exception as its inner exception.
+    /// They do not trigger the fallback.</description></item>
+    /// </list>
+    /// </remarks>
     public async Task<PolicyResult<T>> ExecuteAsync<T>(
         Func<CancellationToken, Task<T>> operation,
         CancellationToken cancellationToken = default, // ADDED
@@ -152,6 +163,8 @@ public sealed class ResiliencyPipelineService : IPipelineMetrics
     {
         var stopwatch = Stopwatch.StartNew();
         var executionId = Guid.NewGuid().ToString();
+        var tracker = new DelegateFailureTracker();
+        var tracked = _trackDelegate(operation, tracker);
 
         try
         {
@@ -160,7 +173,7 @@ public sealed class ResiliencyPipelineService : IPipelineMetrics
             {
                 var cbResult = await _executeThroughCircuitBreakerAsync(
                     circuitBreaker,
-                    ct => _executeWithRetryTimeoutBulkhead(operation, ct, retry, timeout, bulkhead),
+                    ct => _executeWithRetryTimeoutBulkhead(tracked, ct, retry, timeout, bulkhead),
                     cancellationToken);
 
                 stopwatch.Stop();
@@ -180,7 +193,7 @@ public sealed class ResiliencyPipelineService : IPipelineMetrics
             }
 
             // Direct execution with retry, timeout, bulkhead
-            var result = await _executeWithRetryTimeoutBulkhead(operation, cancellationToken, retry, timeout, bulkhead);
+            var result = await _executeWithRetryTimeoutBulkhead(tracked, cancellationToken, retry, timeout, bulkhead);
             stopwatch.Stop();
 
             lock (_lockObj)
@@ -191,43 +204,45 @@ public sealed class ResiliencyPipelineService : IPipelineMetrics
 
             return PolicyResult<T>.Success(result, "Pipeline", stopwatch.ElapsedMilliseconds);
         }
-        catch (ResiliencyException ex)
-        {
-            stopwatch.Stop();
-
-            // Try fallback
-            if (fallback?.IsEnabled == true)
-            {
-                // Fallback service needs the CancellationToken too
-                return await _fallbackService.ExecuteAsync<T>(fallback, ex, stopwatch.ElapsedMilliseconds, cancellationToken);
-            }
-
-            lock (_lockObj)
-            {
-                TotalExecutions++;
-                FailedExecutions++;
-            }
-
-            // Specific resiliency exceptions should bubble up unchanged to preserve their type and inner exception chain
-            ExceptionDispatchInfo.Capture(ex).Throw();
-            // This line is unreachable, but required by compiler
-            return PolicyResult<T>.Failure(ex, "Pipeline", stopwatch.ElapsedMilliseconds);
-        }
         catch (Exception ex)
         {
             stopwatch.Stop();
 
+            if (_isPipelineFailure(ex, tracker))
+            {
+                RecordFailedExecution();
+                throw new PipelineExecutionException(
+                    _pipelineFailureMessage(ex),
+                    ex,
+                    executionId,
+                    _describeAppliedPolicies(circuitBreaker, retry, timeout, bulkhead, fallback));
+            }
+
             // Try fallback
             if (fallback?.IsEnabled == true)
             {
-                // Fallback service needs the CancellationToken too
-                return await _fallbackService.ExecuteAsync<T>(fallback, ex, stopwatch.ElapsedMilliseconds, cancellationToken);
+                try
+                {
+                    // Fallback service needs the CancellationToken too
+                    return await _fallbackService.ExecuteAsync<T>(fallback, ex, stopwatch.ElapsedMilliseconds, cancellationToken);
+                }
+                catch (InvalidPolicyConfigurationException configEx)
+                {
+                    RecordFailedExecution();
+                    throw new PipelineExecutionException(
+                        _pipelineFailureMessage(configEx),
+                        configEx,
+                        executionId,
+                        _describeAppliedPolicies(circuitBreaker, retry, timeout, bulkhead, fallback));
+                }
             }
 
-            lock (_lockObj)
+            RecordFailedExecution();
+
+            if (ex is ResiliencyException)
             {
-                TotalExecutions++;
-                FailedExecutions++;
+                // Specific resiliency exceptions should bubble up unchanged to preserve their type and inner exception chain
+                ExceptionDispatchInfo.Capture(ex).Throw();
             }
 
             return PolicyResult<T>.Failure(ex, "Pipeline", stopwatch.ElapsedMilliseconds);
@@ -235,7 +250,8 @@ public sealed class ResiliencyPipelineService : IPipelineMetrics
     }
 
     /// <summary>
-    /// Executes a void operation through the pipeline.
+    /// Executes a void operation through the pipeline. Follows the same exception contract as
+    /// <see cref="ExecuteAsync{T}(Func{CancellationToken, Task{T}}, CancellationToken, CircuitBreakerPolicy?, RetryPolicy?, ITimeoutStrategy?, BulkheadPolicy?, FallbackPolicy?)"/>.
     /// </summary>
     public async Task<PolicyResult> ExecuteAsync(
         Func<CancellationToken, Task> operation,
@@ -247,6 +263,11 @@ public sealed class ResiliencyPipelineService : IPipelineMetrics
         FallbackPolicy? fallback = null)
     {
         var stopwatch = Stopwatch.StartNew();
+        var executionId = Guid.NewGuid().ToString();
+        var tracker = new DelegateFailureTracker();
+        var tracked = _trackDelegate<object>(
+            async ct => { await operation(ct); return (object)null!; },
+            tracker);
 
         try
         {
@@ -254,15 +275,14 @@ public sealed class ResiliencyPipelineService : IPipelineMetrics
             {
                 await _executeThroughCircuitBreakerAsync(
                     circuitBreaker,
-                    async _ => { await operation(CancellationToken.None); return (object)null!; },
+                    _trackDelegate<object>(
+                        async _ => { await operation(CancellationToken.None); return (object)null!; },
+                        tracker),
                     cancellationToken);
             }
             else
             {
-                await _executeWithRetryTimeoutBulkhead(
-                    async ct => { await operation(ct); return (object)null!; },
-                    cancellationToken,
-                    retry, timeout, bulkhead);
+                await _executeWithRetryTimeoutBulkhead(tracked, cancellationToken, retry, timeout, bulkhead);
             }
 
             stopwatch.Stop();
@@ -274,31 +294,129 @@ public sealed class ResiliencyPipelineService : IPipelineMetrics
 
             return PolicyResult.Success("Pipeline", stopwatch.ElapsedMilliseconds);
         }
-        catch (ResiliencyException ex)
-        {
-            stopwatch.Stop();
-            lock (_lockObj)
-            {
-                TotalExecutions++;
-                FailedExecutions++;
-            }
-
-            // Specific resiliency exceptions should bubble up unchanged to preserve their type and inner exception chain
-            ExceptionDispatchInfo.Capture(ex).Throw();
-            // This line is unreachable, but required by compiler
-            return PolicyResult.Failure(ex, "Pipeline", stopwatch.ElapsedMilliseconds);
-        }
         catch (Exception ex)
         {
             stopwatch.Stop();
-            lock (_lockObj)
+            RecordFailedExecution();
+
+            if (_isPipelineFailure(ex, tracker))
             {
-                TotalExecutions++;
-                FailedExecutions++;
+                throw new PipelineExecutionException(
+                    _pipelineFailureMessage(ex),
+                    ex,
+                    executionId,
+                    _describeAppliedPolicies(circuitBreaker, retry, timeout, bulkhead, fallback: null));
+            }
+
+            if (ex is ResiliencyException)
+            {
+                // Specific resiliency exceptions should bubble up unchanged to preserve their type and inner exception chain
+                ExceptionDispatchInfo.Capture(ex).Throw();
             }
 
             return PolicyResult.Failure(ex, "Pipeline", stopwatch.ElapsedMilliseconds);
         }
+    }
+
+    /// <summary>
+    /// Counts one failed execution. Called from every failure path so the counters stay consistent.
+    /// </summary>
+    private void RecordFailedExecution()
+    {
+        lock (_lockObj)
+        {
+            TotalExecutions++;
+            FailedExecutions++;
+        }
+    }
+
+    /// <summary>
+    /// Decides whether a failure belongs to the pipeline itself. Returns <c>false</c> for failures that must
+    /// reach the caller unchanged: failures raised by the caller's operation, cancellation, already-wrapped
+    /// pipeline failures, and policy outcomes (open circuit, rejected bulkhead, timeout, exhausted retries).
+    /// </summary>
+    private static bool _isPipelineFailure(Exception ex, DelegateFailureTracker tracker)
+    {
+        if (ex is PipelineExecutionException or OperationCanceledException)
+            return false;
+
+        // The caller's operation failed during this execution, so the exception is (or wraps) the caller's failure.
+        if (tracker.DelegateFailed)
+            return false;
+
+        // A misconfigured policy is a pipeline failure even though it is a ResiliencyException.
+        if (ex is InvalidPolicyConfigurationException)
+            return true;
+
+        // Other resiliency exceptions are policy outcomes. Anything else was thrown by a policy before the operation completed.
+        return ex is not ResiliencyException;
+    }
+
+    private static string _pipelineFailureMessage(Exception ex) =>
+        $"Pipeline failed while applying its policies, not in the operation: {ex.Message}";
+
+    /// <summary>
+    /// Lists the policies applied to an execution, outermost first, for diagnostics. Only called on failure paths.
+    /// </summary>
+    private static List<string> _describeAppliedPolicies(
+        CircuitBreakerPolicy? circuitBreaker,
+        RetryPolicy? retry,
+        ITimeoutStrategy? timeout,
+        BulkheadPolicy? bulkhead,
+        FallbackPolicy? fallback)
+    {
+        var names = new List<string>();
+        if (fallback is not null)
+            names.Add(fallback.Name);
+        if (circuitBreaker is not null)
+            names.Add(circuitBreaker.Name);
+        if (bulkhead is not null)
+            names.Add(bulkhead.Name);
+        if (timeout is not null)
+            names.Add(timeout.Name);
+        if (retry is not null)
+            names.Add(retry.Name);
+        return names;
+    }
+
+    /// <summary>
+    /// Wraps the caller's operation so that any exception it throws is recorded on <paramref name="tracker"/>
+    /// before it propagates. Used to attribute failures to the caller rather than to the pipeline.
+    /// </summary>
+    private static Func<CancellationToken, Task<T>> _trackDelegate<T>(
+        Func<CancellationToken, Task<T>> operation,
+        DelegateFailureTracker tracker)
+    {
+        return async ct =>
+        {
+            try
+            {
+                return await operation(ct);
+            }
+            catch
+            {
+                tracker.MarkFailed();
+                throw;
+            }
+        };
+    }
+
+    /// <summary>
+    /// Records whether the caller's operation threw during a single execution.
+    /// </summary>
+    private sealed class DelegateFailureTracker
+    {
+        private volatile bool _delegateFailed;
+
+        /// <summary>
+        /// Gets a value indicating whether the caller's operation has thrown during this execution.
+        /// </summary>
+        public bool DelegateFailed => _delegateFailed;
+
+        /// <summary>
+        /// Marks that the caller's operation has thrown.
+        /// </summary>
+        public void MarkFailed() => _delegateFailed = true;
     }
 
     /// <summary>
