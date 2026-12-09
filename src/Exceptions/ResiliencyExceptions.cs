@@ -8,6 +8,22 @@ namespace DotNetResiliencePipeline.Exceptions;
 
 /// <summary>
 /// Base exception for all resilience pipeline failures.
+/// <para>
+/// <b>Constructor contract for derived classes:</b>
+/// All derived exception types MUST expose the standard triad of constructors:
+/// <list type="bullet">
+/// <item><description>Parameterless: <c>public DerivedException()</c></description></item>
+/// <item><description>Message-only: <c>public DerivedException(string message)</c></description></item>
+/// <item><description>Message + inner exception: <c>public DerivedException(string message, Exception? innerException)</c></description></item>
+/// </list>
+/// In addition, derived types SHOULD expose domain-specific constructors that accept policy name and contextual properties.
+/// All constructors MUST chain to a base constructor that sets <see cref="PolicyName"/>, <see cref="PolicyType"/>, and <see cref="OccurredAt"/>.
+/// <b>Null message handling:</b> A <c>null</c> message is permitted and will be passed to the base <see cref="Exception"/> constructor (which treats it as an empty string).
+/// Derived types MUST NOT throw <see cref="ArgumentNullException"/> for a <c>null</c> message parameter.
+/// <b>Contextual property naming:</b> Properties representing counts MUST use the <c>Count</c> suffix (e.g., <c>AttemptCount</c>, <c>ConsecutiveFailures</c>).
+/// Properties representing time spans MUST use the <c>Time</c> or <c>Timeout</c> suffix (e.g., <c>TimeUntilRetry</c>, <c>Timeout</c>).
+/// Properties representing execution state MUST use descriptive nouns (e.g., <c>CurrentExecutions</c>, <c>MaxExecutions</c>, <c>QueuedRequests</c>).
+/// </para>
 /// </summary>
 public class ResiliencyException : Exception
 {
@@ -25,6 +41,14 @@ public class ResiliencyException : Exception
     /// Gets or sets the date and time (in UTC) when the exception occurred.
     /// </summary>
     public DateTime OccurredAt { get; set; }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ResiliencyException"/> class.
+    /// </summary>
+    public ResiliencyException()
+        : this(null!, null, null)
+    {
+    }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ResiliencyException"/> class with a specified error message and optional policy information.
@@ -87,6 +111,33 @@ public sealed class CircuitBreakerOpenException : ResiliencyException
     /// <summary>
     /// Initializes a new instance of the <see cref="CircuitBreakerOpenException"/> class.
     /// </summary>
+    public CircuitBreakerOpenException()
+        : this(null!, TimeSpan.Zero, 0)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CircuitBreakerOpenException"/> class with a specified error message.
+    /// </summary>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    public CircuitBreakerOpenException(string message)
+        : this(message, TimeSpan.Zero, 0)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CircuitBreakerOpenException"/> class with a specified error message and a reference to the inner exception that is the cause of this exception.
+    /// </summary>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    /// <param name="innerException">The exception that is the cause of the current exception, or a null reference if no inner exception is specified.</param>
+    public CircuitBreakerOpenException(string message, Exception? innerException)
+        : this(message, TimeSpan.Zero, 0, innerException)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CircuitBreakerOpenException"/> class with policy name and retry timing.
+    /// </summary>
     /// <param name="policyName">The name of the policy that threw this exception.</param>
     /// <param name="timeUntilRetry">The time span until the circuit breaker will transition to half-open state.</param>
     /// <param name="consecutiveFailures">The number of consecutive failures that caused the circuit breaker to open.</param>
@@ -96,18 +147,22 @@ public sealed class CircuitBreakerOpenException : ResiliencyException
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="CircuitBreakerOpenException"/> class with an inner exception.
+    /// Initializes a new instance of the <see cref="CircuitBreakerOpenException"/> class with policy name and retry timing and an inner exception.
     /// </summary>
     /// <param name="policyName">The name of the policy that threw this exception.</param>
     /// <param name="timeUntilRetry">The time span until the circuit breaker will transition to half-open state.</param>
     /// <param name="consecutiveFailures">The number of consecutive failures that caused the circuit breaker to open.</param>
     /// <param name="innerException">The failure that tripped the circuit breaker, if any.</param>
     public CircuitBreakerOpenException(string policyName, TimeSpan timeUntilRetry, int consecutiveFailures, Exception? innerException)
-        : base($"Circuit breaker '{policyName}' is open. Retry after {timeUntilRetry.TotalSeconds:F2} seconds.",
-            innerException, policyName, "CircuitBreaker")
+        : base(ConstructMessage(policyName, timeUntilRetry, consecutiveFailures), innerException, policyName, "CircuitBreaker")
     {
         TimeUntilRetry = timeUntilRetry;
         ConsecutiveFailures = consecutiveFailures;
+    }
+
+    private static string ConstructMessage(string? policyName, TimeSpan timeUntilRetry, int consecutiveFailures)
+    {
+        return $"Circuit breaker '{policyName}' is open. Retry after {timeUntilRetry.TotalSeconds:F2} seconds.";
     }
 }
 
@@ -134,17 +189,61 @@ public sealed class BulkheadRejectedException : ResiliencyException
     /// <summary>
     /// Initializes a new instance of the <see cref="BulkheadRejectedException"/> class.
     /// </summary>
+    public BulkheadRejectedException()
+        : this(null!, 0, 0, 0)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BulkheadRejectedException"/> class with a specified error message.
+    /// </summary>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    public BulkheadRejectedException(string message)
+        : this(message, 0, 0, 0)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BulkheadRejectedException"/> class with a specified error message and a reference to the inner exception that is the cause of this exception.
+    /// </summary>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    /// <param name="innerException">The exception that is the cause of the current exception, or a null reference if no inner exception is specified.</param>
+    public BulkheadRejectedException(string message, Exception? innerException)
+        : this(message, 0, 0, 0, innerException)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BulkheadRejectedException"/> class with policy name and bulkhead state.
+    /// </summary>
     /// <param name="policyName">The name of the policy that threw this exception.</param>
     /// <param name="currentExecutions">The current number of executions in the bulkhead.</param>
     /// <param name="maxExecutions">The maximum number of executions allowed in the bulkhead.</param>
     /// <param name="queuedRequests">The number of requests currently queued waiting for execution.</param>
     public BulkheadRejectedException(string policyName, int currentExecutions, int maxExecutions, int queuedRequests)
-        : base($"Bulkhead '{policyName}' is saturated ({currentExecutions}/{maxExecutions} slots in use, {queuedRequests} queued).",
-            policyName, "Bulkhead")
+        : this(policyName, currentExecutions, maxExecutions, queuedRequests, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BulkheadRejectedException"/> class with policy name, bulkhead state, and an inner exception.
+    /// </summary>
+    /// <param name="policyName">The name of the policy that threw this exception.</param>
+    /// <param name="currentExecutions">The current number of executions in the bulkhead.</param>
+    /// <param name="maxExecutions">The maximum number of executions allowed in the bulkhead.</param>
+    /// <param name="queuedRequests">The number of requests currently queued waiting for execution.</param>
+    /// <param name="innerException">The exception that caused the bulkhead rejection, if any.</param>
+    public BulkheadRejectedException(string policyName, int currentExecutions, int maxExecutions, int queuedRequests, Exception? innerException)
+        : base(ConstructMessage(policyName, currentExecutions, maxExecutions, queuedRequests), innerException, policyName, "Bulkhead")
     {
         CurrentExecutions = currentExecutions;
         MaxExecutions = maxExecutions;
         QueuedRequests = queuedRequests;
+    }
+
+    private static string ConstructMessage(string? policyName, int currentExecutions, int maxExecutions, int queuedRequests)
+    {
+        return $"Bulkhead '{policyName}' is saturated ({currentExecutions}/{maxExecutions} slots in use, {queuedRequests} queued).";
     }
 }
 
@@ -166,15 +265,58 @@ public sealed class OperationTimeoutException : ResiliencyException
     /// <summary>
     /// Initializes a new instance of the <see cref="OperationTimeoutException"/> class.
     /// </summary>
+    public OperationTimeoutException()
+        : this(null!, TimeSpan.Zero, 0)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="OperationTimeoutException"/> class with a specified error message.
+    /// </summary>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    public OperationTimeoutException(string message)
+        : this(message, TimeSpan.Zero, 0)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="OperationTimeoutException"/> class with a specified error message and a reference to the inner exception that is the cause of this exception.
+    /// </summary>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    /// <param name="innerException">The exception that is the cause of the current exception, or a null reference if no inner exception is specified.</param>
+    public OperationTimeoutException(string message, Exception? innerException)
+        : this(message, TimeSpan.Zero, 0, innerException)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="OperationTimeoutException"/> class with policy name and timeout details.
+    /// </summary>
     /// <param name="policyName">The name of the policy that threw this exception.</param>
     /// <param name="timeout">The timeout value that was exceeded.</param>
     /// <param name="actualTimeMs">The actual execution time in milliseconds when the timeout occurred.</param>
     public OperationTimeoutException(string policyName, TimeSpan timeout, long actualTimeMs)
-        : base($"Operation exceeded timeout of {timeout.TotalSeconds:F2} seconds ({actualTimeMs}ms).",
-            policyName, "Timeout")
+        : this(policyName, timeout, actualTimeMs, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="OperationTimeoutException"/> class with policy name, timeout details, and an inner exception.
+    /// </summary>
+    /// <param name="policyName">The name of the policy that threw this exception.</param>
+    /// <param name="timeout">The timeout value that was exceeded.</param>
+    /// <param name="actualTimeMs">The actual execution time in milliseconds when the timeout occurred.</param>
+    /// <param name="innerException">The exception that caused the timeout, if any.</param>
+    public OperationTimeoutException(string policyName, TimeSpan timeout, long actualTimeMs, Exception? innerException)
+        : base(ConstructMessage(policyName, timeout, actualTimeMs), innerException, policyName, "Timeout")
     {
         Timeout = timeout;
         ActualExecutionTimeMs = actualTimeMs;
+    }
+
+    private static string ConstructMessage(string? policyName, TimeSpan timeout, long actualTimeMs)
+    {
+        return $"Operation exceeded timeout of {timeout.TotalSeconds:F2} seconds ({actualTimeMs}ms).";
     }
 }
 
@@ -196,15 +338,58 @@ public sealed class MaxRetriesExceededException : ResiliencyException
     /// <summary>
     /// Initializes a new instance of the <see cref="MaxRetriesExceededException"/> class.
     /// </summary>
+    public MaxRetriesExceededException()
+        : this(null!, 0, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MaxRetriesExceededException"/> class with a specified error message.
+    /// </summary>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    public MaxRetriesExceededException(string message)
+        : this(message, 0, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MaxRetriesExceededException"/> class with a specified error message and a reference to the inner exception that is the cause of this exception.
+    /// </summary>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    /// <param name="innerException">The exception that is the cause of the current exception, or a null reference if no inner exception is specified.</param>
+    public MaxRetriesExceededException(string message, Exception? innerException)
+        : this(message, 0, null, innerException)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MaxRetriesExceededException"/> class with policy name and attempt details.
+    /// </summary>
     /// <param name="policyName">The name of the policy that threw this exception.</param>
     /// <param name="attemptCount">The number of retry attempts that were made before failing.</param>
     /// <param name="exceptions">The list of exceptions that occurred during each retry attempt.</param>
     public MaxRetriesExceededException(string policyName, int attemptCount, List<Exception>? exceptions)
-        : base($"All {attemptCount} retry attempts failed.",
-            policyName, "Retry")
+        : this(policyName, attemptCount, exceptions, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MaxRetriesExceededException"/> class with policy name, attempt details, and an inner exception.
+    /// </summary>
+    /// <param name="policyName">The name of the policy that threw this exception.</param>
+    /// <param name="attemptCount">The number of retry attempts that were made before failing.</param>
+    /// <param name="exceptions">The list of exceptions that occurred during each retry attempt.</param>
+    /// <param name="innerException">The exception that caused the final retry failure, if any.</param>
+    public MaxRetriesExceededException(string policyName, int attemptCount, List<Exception>? exceptions, Exception? innerException)
+        : base(ConstructMessage(policyName, attemptCount), innerException, policyName, "Retry")
     {
         AttemptCount = attemptCount;
         AttemptExceptions = exceptions;
+    }
+
+    private static string ConstructMessage(string? policyName, int attemptCount)
+    {
+        return $"All {attemptCount} retry attempts failed.";
     }
 }
 
@@ -226,15 +411,58 @@ public sealed class FallbackFailedException : ResiliencyException
     /// <summary>
     /// Initializes a new instance of the <see cref="FallbackFailedException"/> class.
     /// </summary>
+    public FallbackFailedException()
+        : this(null!, null, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="FallbackFailedException"/> class with a specified error message.
+    /// </summary>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    public FallbackFailedException(string message)
+        : this(message, null, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="FallbackFailedException"/> class with a specified error message and a reference to the inner exception that is the cause of this exception.
+    /// </summary>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    /// <param name="innerException">The exception that is the cause of the current exception, or a null reference if no inner exception is specified.</param>
+    public FallbackFailedException(string message, Exception? innerException)
+        : this(message, null, null, innerException)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="FallbackFailedException"/> class with policy name and exception details.
+    /// </summary>
     /// <param name="policyName">The name of the policy that threw this exception.</param>
     /// <param name="primaryEx">The exception that occurred during the primary operation.</param>
     /// <param name="fallbackEx">The exception that occurred during the fallback operation.</param>
     public FallbackFailedException(string policyName, Exception? primaryEx, Exception? fallbackEx)
-        : base($"Both primary operation and fallback failed. Primary: {primaryEx?.Message}, Fallback: {fallbackEx?.Message}",
-            policyName, "Fallback")
+        : this(policyName, primaryEx, fallbackEx, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="FallbackFailedException"/> class with policy name, exception details, and an inner exception.
+    /// </summary>
+    /// <param name="policyName">The name of the policy that threw this exception.</param>
+    /// <param name="primaryEx">The exception that occurred during the primary operation.</param>
+    /// <param name="fallbackEx">The exception that occurred during the fallback operation.</param>
+    /// <param name="innerException">The exception that caused the fallback failure, if any.</param>
+    public FallbackFailedException(string policyName, Exception? primaryEx, Exception? fallbackEx, Exception? innerException)
+        : base(ConstructMessage(policyName, primaryEx, fallbackEx), innerException, policyName, "Fallback")
     {
         PrimaryException = primaryEx;
         FallbackException = fallbackEx;
+    }
+
+    private static string ConstructMessage(string? policyName, Exception? primaryEx, Exception? fallbackEx)
+    {
+        return $"Both primary operation and fallback failed. Primary: {primaryEx?.Message}, Fallback: {fallbackEx?.Message}";
     }
 }
 
@@ -251,11 +479,50 @@ public sealed class InvalidPolicyConfigurationException : ResiliencyException
     /// <summary>
     /// Initializes a new instance of the <see cref="InvalidPolicyConfigurationException"/> class.
     /// </summary>
+    public InvalidPolicyConfigurationException()
+        : this(null!, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="InvalidPolicyConfigurationException"/> class with a specified error message.
+    /// </summary>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    public InvalidPolicyConfigurationException(string message)
+        : this(message, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="InvalidPolicyConfigurationException"/> class with a specified error message and a reference to the inner exception that is the cause of this exception.
+    /// </summary>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    /// <param name="innerException">The exception that is the cause of the current exception, or a null reference if no inner exception is specified.</param>
+    public InvalidPolicyConfigurationException(string message, Exception? innerException)
+        : base(message, innerException, null, "Configuration")
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="InvalidPolicyConfigurationException"/> class with policy name and configuration errors.
+    /// </summary>
     /// <param name="policyName">The name of the policy that threw this exception.</param>
     /// <param name="message">The error message that explains the reason for the exception.</param>
     /// <param name="errors">The list of configuration errors that caused this exception.</param>
     public InvalidPolicyConfigurationException(string policyName, string message, List<string>? errors = null)
-        : base(message, policyName, "Configuration")
+        : this(policyName, message, errors, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="InvalidPolicyConfigurationException"/> class with policy name, configuration errors, and an inner exception.
+    /// </summary>
+    /// <param name="policyName">The name of the policy that threw this exception.</param>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    /// <param name="errors">The list of configuration errors that caused this exception.</param>
+    /// <param name="innerException">The exception that caused the configuration error, if any.</param>
+    public InvalidPolicyConfigurationException(string policyName, string message, List<string>? errors, Exception? innerException)
+        : base(message, innerException, policyName, "Configuration")
     {
         if (errors is not null)
             ConfigurationErrors = errors;
@@ -278,16 +545,41 @@ public sealed class PipelineExecutionException : ResiliencyException
     public List<string>? AppliedPolicies { get; set; } = new();
 
     /// <summary>
+    /// Initializes a new instance of the <see cref="PipelineExecutionException"/> class.
+    /// </summary>
+    public PipelineExecutionException()
+        : this(null!, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="PipelineExecutionException"/> class with a specified error message.
+    /// </summary>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    public PipelineExecutionException(string message)
+        : this(message, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="PipelineExecutionException"/> class with a specified error message and a reference to the inner exception that is the cause of this exception.
+    /// </summary>
+    /// <param name="message">The error message that explains the reason for the exception.</param>
+    /// <param name="innerException">The exception that is the cause of the current exception, or a null reference if no inner exception is specified.</param>
+    public PipelineExecutionException(string message, Exception? innerException)
+        : base(message, innerException, null, "Pipeline")
+    {
+    }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="PipelineExecutionException"/> class with the specified message, execution ID, and applied policies.
     /// </summary>
     /// <param name="message">The message that describes the error.</param>
     /// <param name="executionId">The unique identifier for this pipeline execution.</param>
     /// <param name="appliedPolicies">The list of policies that were applied during execution.</param>
     public PipelineExecutionException(string message, string executionId, List<string>? appliedPolicies)
-        : base(message, "", "Pipeline")
+        : this(message, null, executionId, appliedPolicies)
     {
-        ExecutionId = executionId;
-        AppliedPolicies = appliedPolicies;
     }
 
     /// <summary>
@@ -297,7 +589,7 @@ public sealed class PipelineExecutionException : ResiliencyException
     /// <param name="innerException">The exception that is the cause of the current exception.</param>
     /// <param name="executionId">The unique identifier for this pipeline execution.</param>
     /// <param name="appliedPolicies">The list of policies that were applied during execution.</param>
-    public PipelineExecutionException(string message, Exception innerException, string executionId, List<string>? appliedPolicies)
+    public PipelineExecutionException(string message, Exception? innerException, string executionId, List<string>? appliedPolicies)
         : base(message, innerException, "", "Pipeline")
     {
         ExecutionId = executionId;
