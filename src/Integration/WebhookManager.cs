@@ -34,6 +34,7 @@ public sealed class WebhookManager
     private readonly List<WebhookDelivery> _deliveryHistory = new();
     private readonly object _lockObj = new object();
     private readonly HttpMessageHandler? _messageHandler;
+    private readonly HttpClient _httpClient;
     private readonly WebhookOptions _options;
     private readonly TimeSpan _deliveryTimeout;
 
@@ -78,6 +79,11 @@ public sealed class WebhookManager
 
         _deliveryTimeout = TimeSpan.FromSeconds(_options.DeliveryTimeoutSeconds);
         _messageHandler = messageHandler;
+
+        // Shared by all deliveries so connections are pooled; the per-attempt timeout is enforced via linked CancellationTokenSource.
+        _httpClient = _messageHandler is null
+            ? new HttpClient()
+            : new HttpClient(_messageHandler, disposeHandler: false);
     }
 
     /// <summary>
@@ -171,13 +177,9 @@ public sealed class WebhookManager
             Timestamp = DateTime.UtcNow
         };
 
-        // One client per delivery, shared by all attempts, so retries reuse the connection pool.
-        using var client = _messageHandler is null
-            ? new HttpClient { Timeout = _deliveryTimeout }
-            : new HttpClient(_messageHandler, disposeHandler: false) { Timeout = _deliveryTimeout };
-
         int attemptCount = 0;
         Exception? lastException = null;
+        bool cancelled = false;
 
         while (attemptCount < _options.MaxAttempts && !cancellationToken.IsCancellationRequested)
         {
@@ -202,7 +204,11 @@ public sealed class WebhookManager
                 foreach (var header in webhook.CustomHeaders)
                     request.Headers.Add(header.Key, header.Value);
 
-                using var response = await client.SendAsync(request, cancellationToken);
+                // Per-attempt timeout: cancels this attempt only, while still honouring the caller's token
+                using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                attemptCts.CancelAfter(_deliveryTimeout);
+
+                using var response = await _httpClient.SendAsync(request, attemptCts.Token);
                 delivery.StatusCode = response.StatusCode;
                 delivery.Success = response.IsSuccessStatusCode;
 
@@ -211,17 +217,20 @@ public sealed class WebhookManager
 
                 lastException = new HttpRequestException($"HTTP {(int)response.StatusCode}: {response.StatusCode}");
             }
-            catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                lastException = new WebhookDeliveryFailedException(
-                    webhook.Id,
-                    webhook.Url,
-                    eventType,
-                    attemptCount,
-                    new OperationCanceledException("Webhook delivery was cancelled", ex));
+                cancelled = true;
                 delivery.ErrorMessage = "Cancelled";
                 delivery.Success = false;
                 break;
+            }
+            catch (OperationCanceledException)
+            {
+                // The attempt timed out (the caller's token is not cancelled); treat it as a transient failure and retry
+                var message = $"Delivery attempt timed out after {_deliveryTimeout.TotalSeconds} seconds";
+                lastException = new TimeoutException(message);
+                delivery.ErrorMessage = message;
+                delivery.Success = false;
             }
             catch (HttpRequestException ex)
             {
@@ -246,11 +255,20 @@ public sealed class WebhookManager
             {
                 // Exponential backoff
                 var delay = TimeSpan.FromSeconds(Math.Pow(_options.BackoffBase, attemptCount));
-                await Task.Delay(delay, cancellationToken);
+                try
+                {
+                    await Task.Delay(delay, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancelled = true;
+                    delivery.ErrorMessage = "Cancelled";
+                    break;
+                }
             }
         }
 
-        if (!delivery.Success && lastException is not OperationCanceledException)
+        if (!delivery.Success && !cancelled)
         {
             throw new WebhookDeliveryFailedException(
                 webhook.Id,

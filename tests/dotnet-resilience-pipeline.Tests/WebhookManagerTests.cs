@@ -3,9 +3,11 @@ using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using DotNetResiliencePipeline.Configuration;
 using DotNetResiliencePipeline.Exceptions;
 using DotNetResiliencePipeline.Integration;
 using FluentAssertions;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace DotNetResiliencePipeline.Tests;
@@ -648,5 +650,85 @@ public class WebhookManagerTests
 
         // Assert
         history.Should().HaveCount(3); // Should be limited to MaxHistoryEntries
+    }
+
+    [Fact]
+    public async Task TriggerEventAsync_WhenFirstAttemptTimesOut_RetriesAndSucceeds()
+    {
+        // Arrange: the first attempt never answers, so only the per-attempt timeout can end it
+        var handler = new ScriptedHandler(async (attempt, cancellationToken) =>
+        {
+            if (attempt == 1)
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        var manager = CreateManager(handler, timeoutSeconds: 1, backoffBase: 1);
+        var webhookId = manager.RegisterWebhook("https://example.com/webhooks/timeout", new[] { "test.event" });
+
+        // Act
+        await manager.TriggerEventAsync("test.event", new { test = "data" });
+
+        // Assert
+        handler.CallCount.Should().Be(2);
+        var history = manager.GetDeliveryHistory(webhookId, limit: 1);
+        history.Should().HaveCount(1);
+        history[0].Success.Should().BeTrue();
+        history[0].AttemptCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task TriggerEventAsync_WhenCancelledDuringBackoff_RecordsCancelledDeliveryWithoutThrowing()
+    {
+        // Arrange: the first attempt fails with 500, then the caller cancels while the 30 second backoff is running
+        using var cts = new CancellationTokenSource();
+        var handler = new ScriptedHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError)));
+        var manager = CreateManager(handler, timeoutSeconds: 10, backoffBase: 30);
+        var webhookId = manager.RegisterWebhook("https://example.com/webhooks/backoff", new[] { "test.event" });
+        cts.CancelAfter(TimeSpan.FromMilliseconds(200));
+
+        // Act & Assert
+        Func<Task> act = () => manager.TriggerEventAsync("test.event", new { test = "data" }, cts.Token);
+        await act.Should().NotThrowAsync();
+
+        handler.CallCount.Should().Be(1);
+        var history = manager.GetDeliveryHistory(webhookId, limit: 1);
+        history.Should().HaveCount(1);
+        history[0].Success.Should().BeFalse();
+        history[0].ErrorMessage.Should().Be("Cancelled");
+        history[0].AttemptCount.Should().Be(1);
+    }
+
+    private static WebhookManager CreateManager(HttpMessageHandler handler, int timeoutSeconds, int backoffBase)
+    {
+        var options = Options.Create(new WebhookOptions
+        {
+            MaxAttempts = 3,
+            DeliveryTimeoutSeconds = timeoutSeconds,
+            BackoffBase = backoffBase
+        });
+        return new WebhookManager(options, handler);
+    }
+
+    /// <summary>
+    /// Fake endpoint whose response for each call (1-based attempt number) is produced by a script.
+    /// </summary>
+    private sealed class ScriptedHandler : HttpMessageHandler
+    {
+        private readonly Func<int, CancellationToken, Task<HttpResponseMessage>> _respond;
+        private int _callCount;
+
+        public ScriptedHandler(Func<int, CancellationToken, Task<HttpResponseMessage>> respond)
+        {
+            _respond = respond;
+        }
+
+        public int CallCount => Volatile.Read(ref _callCount);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var attempt = Interlocked.Increment(ref _callCount);
+            return _respond(attempt, cancellationToken);
+        }
     }
 }
