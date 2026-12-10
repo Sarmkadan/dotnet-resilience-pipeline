@@ -240,4 +240,32 @@ public sealed class ResiliencyPipelineServiceTests
         service.GetStats().FailedExecutions.Should().Be(0);
         service.GetStats().SuccessfulExecutions.Should().Be(1);
     }
+
+    /// <summary>
+    /// Verifies that a generic execution through an enabled circuit breaker returns a success with a null value
+    /// when the operation legitimately returns null, and counts it as a successful execution.
+    /// </summary>
+    /// <returns>A task representing the asynchronous operation.</returns>
+    [Fact]
+    public async Task ExecuteAsync_ShouldReturnSuccessWithNullValue_WhenCircuitBreakerIsEnabledAndOperationReturnsNull()
+    {
+        // Arrange
+        var service = new ResiliencyPipelineService();
+        var circuitBreaker = new CircuitBreakerPolicy("test-cb");
+
+        // Act
+        var result = await service.ExecuteAsync<string?>(
+            async _ =>
+            {
+                await Task.CompletedTask;
+                return null;
+            },
+            circuitBreaker: circuitBreaker);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        result.Data.Should().BeNull();
+        service.GetStats().SuccessfulExecutions.Should().Be(1);
+        service.GetStats().FailedExecutions.Should().Be(0);
+    }
 }

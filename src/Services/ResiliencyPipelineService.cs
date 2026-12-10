@@ -178,18 +178,13 @@ public sealed class ResiliencyPipelineService : IPipelineMetrics
 
                 stopwatch.Stop();
 
-                if (cbResult is T cbValue)
+                lock (_lockObj)
                 {
-                    lock (_lockObj)
-                    {
-                        TotalExecutions++;
-                        SuccessfulExecutions++;
-                    }
-
-                    return PolicyResult<T>.Success(cbValue, "Pipeline", stopwatch.ElapsedMilliseconds);
+                    TotalExecutions++;
+                    SuccessfulExecutions++;
                 }
 
-                throw new InvalidOperationException("Circuit breaker result type mismatch");
+                return PolicyResult<T>.Success(cbResult, "Pipeline", stopwatch.ElapsedMilliseconds);
             }
 
             // Direct execution with retry, timeout, bulkhead
