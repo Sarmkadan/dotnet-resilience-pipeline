@@ -37,20 +37,36 @@ public abstract class ResiliencyPolicy
     /// </summary>
     public DateTime ModifiedAt { get; set; } = DateTime.UtcNow;
 
+    private long _totalExecutions;
+    private long _successfulExecutions;
+    private long _failedExecutions;
+
     /// <summary>
     /// Total executions tracked by this policy.
     /// </summary>
-    public long TotalExecutions { get; protected set; }
+    public long TotalExecutions
+    {
+        get => Interlocked.Read(ref _totalExecutions);
+        protected set => Interlocked.Exchange(ref _totalExecutions, value);
+    }
 
     /// <summary>
     /// Total successful executions.
     /// </summary>
-    public long SuccessfulExecutions { get; protected set; }
+    public long SuccessfulExecutions
+    {
+        get => Interlocked.Read(ref _successfulExecutions);
+        protected set => Interlocked.Exchange(ref _successfulExecutions, value);
+    }
 
     /// <summary>
     /// Total failed executions.
     /// </summary>
-    public long FailedExecutions { get; protected set; }
+    public long FailedExecutions
+    {
+        get => Interlocked.Read(ref _failedExecutions);
+        protected set => Interlocked.Exchange(ref _failedExecutions, value);
+    }
 
     /// <summary>
     /// Tags for categorizing or filtering policies.
@@ -79,8 +95,8 @@ public abstract class ResiliencyPolicy
     /// </summary>
     public virtual void RecordSuccess()
     {
-        TotalExecutions++;
-        SuccessfulExecutions++;
+        Interlocked.Increment(ref _totalExecutions);
+        Interlocked.Increment(ref _successfulExecutions);
         ModifiedAt = DateTime.UtcNow;
     }
 
@@ -89,8 +105,8 @@ public abstract class ResiliencyPolicy
     /// </summary>
     public virtual void RecordFailure()
     {
-        TotalExecutions++;
-        FailedExecutions++;
+        Interlocked.Increment(ref _totalExecutions);
+        Interlocked.Increment(ref _failedExecutions);
         ModifiedAt = DateTime.UtcNow;
     }
 
@@ -99,10 +115,15 @@ public abstract class ResiliencyPolicy
     /// </summary>
     public double GetSuccessRate()
     {
-        if (TotalExecutions == 0)
+        // Read successes before totals: RecordSuccess increments the total first, so the
+        // total read afterwards is never smaller than the successes already counted.
+        long successful = SuccessfulExecutions;
+        long total = TotalExecutions;
+
+        if (total == 0)
             return 0;
 
-        return (SuccessfulExecutions * 100.0) / TotalExecutions;
+        return (successful * 100.0) / total;
     }
 
     /// <summary>
@@ -110,9 +131,9 @@ public abstract class ResiliencyPolicy
     /// </summary>
     public virtual void ResetStatistics()
     {
-        TotalExecutions = 0;
-        SuccessfulExecutions = 0;
-        FailedExecutions = 0;
+        Interlocked.Exchange(ref _totalExecutions, 0);
+        Interlocked.Exchange(ref _successfulExecutions, 0);
+        Interlocked.Exchange(ref _failedExecutions, 0);
         ModifiedAt = DateTime.UtcNow;
     }
 

@@ -110,6 +110,24 @@ public class ResiliencyPolicyTests
         policy.FailedExecutions.Should().Be(3);
     }
 
+    [Fact]
+    public async Task RecordSuccessAndFailure_FromParallelTasks_CountsAreExact()
+    {
+        // Arrange
+        const int iterations = 50_000;
+        var policy = new TestResiliencyPolicy("TestPolicy");
+
+        // Act
+        var successTask = Task.Run(() => Parallel.For(0, iterations, _ => policy.RecordSuccess()));
+        var failureTask = Task.Run(() => Parallel.For(0, iterations, _ => policy.RecordFailure()));
+        await Task.WhenAll(successTask, failureTask);
+
+        // Assert
+        policy.TotalExecutions.Should().Be(2 * iterations);
+        policy.SuccessfulExecutions.Should().Be(iterations);
+        policy.FailedExecutions.Should().Be(iterations);
+    }
+
 
 
     [Fact]
