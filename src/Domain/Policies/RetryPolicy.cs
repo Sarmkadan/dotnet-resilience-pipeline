@@ -141,11 +141,11 @@ public sealed class RetryPolicy : ResiliencyPolicy
                 break;
 
             case BackoffStrategy.Linear:
-                delay = TimeSpan.FromMilliseconds(InitialDelay.TotalMilliseconds * (attemptNumber + 1));
+                delay = ToBoundedTimeSpan(InitialDelay.TotalMilliseconds * (attemptNumber + 1));
                 break;
 
             case BackoffStrategy.Exponential:
-                delay = TimeSpan.FromMilliseconds(InitialDelay.TotalMilliseconds * Math.Pow(BackoffMultiplier, attemptNumber));
+                delay = ToBoundedTimeSpan(InitialDelay.TotalMilliseconds * Math.Pow(BackoffMultiplier, attemptNumber));
                 if (UseJitter)
                 {
                     delay = delay.WithJitter(JitterFactor);
@@ -154,18 +154,18 @@ public sealed class RetryPolicy : ResiliencyPolicy
 
             case BackoffStrategy.ExponentialWithJitter:
                 // AWS 'full jitter' algorithm: random between 0 and min(cap, base * 2^attempt)
-                var exponentialBackoff = TimeSpan.FromMilliseconds(InitialDelay.TotalMilliseconds * Math.Pow(BackoffMultiplier, attemptNumber));
+                var exponentialBackoff = ToBoundedTimeSpan(InitialDelay.TotalMilliseconds * Math.Pow(BackoffMultiplier, attemptNumber));
                 delay = exponentialBackoff.WithJitter(JitterFactor).Min(MaxDelay);
                 break;
 
             case BackoffStrategy.DecorrelatedJitter:
                 // Decorrelated jitter: delay = min(maxDelay, random(baseDelay, previousDelay*3))
-                var previousDelay = attemptNumber == 0
-                    ? InitialDelay
-                    : TimeSpan.FromMilliseconds(InitialDelay.TotalMilliseconds * Math.Pow(BackoffMultiplier, attemptNumber - 1));
-                var maxCandidateMs = previousDelay.TotalMilliseconds * 3;
-                var randomMs = new Random().NextDouble() * (maxCandidateMs - InitialDelay.TotalMilliseconds) + InitialDelay.TotalMilliseconds;
-                delay = TimeSpan.FromMilliseconds(randomMs).Min(MaxDelay);
+                var previousDelayMs = attemptNumber == 0
+                    ? InitialDelay.TotalMilliseconds
+                    : InitialDelay.TotalMilliseconds * Math.Pow(BackoffMultiplier, attemptNumber - 1);
+                var maxCandidateMs = previousDelayMs * 3;
+                var randomMs = Random.Shared.NextDouble() * (maxCandidateMs - InitialDelay.TotalMilliseconds) + InitialDelay.TotalMilliseconds;
+                delay = ToBoundedTimeSpan(randomMs);
                 break;
 
             default:
@@ -176,6 +176,16 @@ public sealed class RetryPolicy : ResiliencyPolicy
         // Ensure the delay never exceeds the configured maximum.
         delay = delay.Min(MaxDelay);
         return delay;
+    }
+
+    // Clamps the raw millisecond value to MaxDelay before building a TimeSpan, so large
+    // exponential values do not overflow. NaN and +Infinity map to MaxDelay.
+    private TimeSpan ToBoundedTimeSpan(double milliseconds)
+    {
+        if (double.IsNaN(milliseconds) || double.IsPositiveInfinity(milliseconds))
+            return MaxDelay;
+
+        return TimeSpan.FromMilliseconds(Math.Min(milliseconds, MaxDelay.TotalMilliseconds));
     }
 
     /// <summary>

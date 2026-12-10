@@ -370,4 +370,75 @@ public sealed class RetryPolicyTests
         // Assert
         policy.TotalRetryAttempts.Should().Be(0);
     }
+
+    /// <summary>
+    /// Verifies that the Exponential strategy returns MaxDelay instead of overflowing when 2^attempt exceeds TimeSpan range.
+    /// </summary>
+    [Fact]
+    public void CalculateDelay_ExponentialAtHighAttempt_ReturnsMaxDelay()
+    {
+        // Arrange
+        var policy = new RetryPolicy("overflow-exponential")
+        {
+            Strategy = RetryPolicy.BackoffStrategy.Exponential,
+            InitialDelay = TimeSpan.FromMilliseconds(100),
+            BackoffMultiplier = 2.0,
+            MaxRetries = 100,
+            UseJitter = false,
+            MaxDelay = TimeSpan.FromSeconds(30)
+        };
+
+        // Act
+        var delay = policy.CalculateDelay(99);
+
+        // Assert
+        delay.Should().Be(policy.MaxDelay);
+    }
+
+    /// <summary>
+    /// Verifies that the ExponentialWithJitter strategy returns MaxDelay instead of overflowing when 2^attempt exceeds TimeSpan range.
+    /// </summary>
+    [Fact]
+    public void CalculateDelay_ExponentialWithJitterAtHighAttempt_ReturnsMaxDelay()
+    {
+        // Arrange
+        var policy = new RetryPolicy("overflow-jitter")
+        {
+            Strategy = RetryPolicy.BackoffStrategy.ExponentialWithJitter,
+            InitialDelay = TimeSpan.FromMilliseconds(100),
+            BackoffMultiplier = 2.0,
+            MaxRetries = 100,
+            JitterFactor = 0,
+            MaxDelay = TimeSpan.FromSeconds(30)
+        };
+
+        // Act
+        var delay = policy.CalculateDelay(99);
+
+        // Assert
+        delay.Should().Be(policy.MaxDelay);
+    }
+
+    /// <summary>
+    /// Verifies that the Linear strategy does not throw for a very large attempt number and returns MaxDelay.
+    /// </summary>
+    [Fact]
+    public void CalculateDelay_LinearWithHugeAttemptNumber_DoesNotThrowAndReturnsMaxDelay()
+    {
+        // Arrange
+        var policy = new RetryPolicy("overflow-linear")
+        {
+            Strategy = RetryPolicy.BackoffStrategy.Linear,
+            InitialDelay = TimeSpan.FromHours(1),
+            MaxRetries = int.MaxValue,
+            UseJitter = false,
+            MaxDelay = TimeSpan.FromHours(1)
+        };
+
+        // Act
+        Func<TimeSpan> act = () => policy.CalculateDelay(int.MaxValue - 1);
+
+        // Assert
+        act.Should().NotThrow().Which.Should().Be(policy.MaxDelay);
+    }
 }
