@@ -263,4 +263,63 @@ public sealed class RetryServiceTests
 
         service.IsRetryable(null!, new Exception()).Should().BeFalse();
     }
+
+    /// <summary>
+    /// Tests that a policy using the DecorrelatedJitter strategy (without UseDecorrelatedJitter) runs MaxRetries+1 times and then throws.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteAsync_DecorrelatedJitterStrategy_AlwaysFailing_RunsMaxRetriesPlusOneTimesAndThrows()
+    {
+        var service = new RetryService();
+        var policy = new RetryPolicy("decorrelated-strategy-retry")
+        {
+            MaxRetries = 3,
+            InitialDelay = TimeSpan.FromMilliseconds(1),
+            MaxDelay = TimeSpan.FromMilliseconds(5),
+            Strategy = RetryPolicy.BackoffStrategy.DecorrelatedJitter
+        };
+        int callCount = 0;
+
+        Func<Task> act = () => service.ExecuteAsync<string>(
+            policy,
+            _ => { callCount++; throw new TimeoutException("always fails"); },
+            CancellationToken.None);
+
+        await act.Should().ThrowAsync<MaxRetriesExceededException>();
+        callCount.Should().Be(policy.MaxRetries + 1);
+    }
+
+    /// <summary>
+    /// Tests that ComputeDecorrelatedJitterDelay returns values within [InitialDelay, min(MaxDelay, 3 * previousDelay)].
+    /// </summary>
+    [Fact]
+    public void ComputeDecorrelatedJitterDelay_ResultWithinBounds()
+    {
+        var service = new RetryService();
+        var policy = new RetryPolicy("decorrelated-bounds")
+        {
+            InitialDelay = TimeSpan.FromMilliseconds(10),
+            MaxDelay = TimeSpan.FromMilliseconds(1000),
+            Strategy = RetryPolicy.BackoffStrategy.DecorrelatedJitter
+        };
+        var previousDelays = new[]
+        {
+            TimeSpan.FromMilliseconds(10),
+            TimeSpan.FromMilliseconds(50),
+            TimeSpan.FromMilliseconds(500)
+        };
+
+        foreach (var previous in previousDelays)
+        {
+            var upper = TimeSpan.FromTicks(Math.Min(policy.MaxDelay.Ticks, previous.Ticks * 3));
+
+            for (int i = 0; i < 200; i++)
+            {
+                var delay = service.ComputeDecorrelatedJitterDelay(policy, previous);
+
+                delay.Should().BeGreaterThanOrEqualTo(policy.InitialDelay);
+                delay.Should().BeLessThanOrEqualTo(upper);
+            }
+        }
+    }
 }

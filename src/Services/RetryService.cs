@@ -91,7 +91,7 @@ public sealed class RetryService : IRetryService
 
                 // Calculate backoff delay
                 TimeSpan delay;
-                if (policy.UseDecorrelatedJitter)
+                if (policy.UseDecorrelatedJitter || policy.Strategy == RetryPolicy.BackoffStrategy.DecorrelatedJitter)
                 {
                     delay = ComputeDecorrelatedJitterDelay(policy, previousDelay);
                     previousDelay = delay;
