@@ -47,6 +47,8 @@ public sealed class CircuitBreakerPolicy : ResiliencyPolicy
     private DateTime _lastStateChange = DateTime.UtcNow;
     private int _consecutiveFailures = 0;
     private long _circuitBreakerTrips = 0;
+    private int _successfulInHalfOpen = 0;
+    private readonly object _stateLock = new();
 
     /// <summary>
     /// Number of consecutive failures before opening the circuit.
@@ -129,22 +131,24 @@ public sealed class CircuitBreakerPolicy : ResiliencyPolicy
     /// </summary>
     public override void RecordSuccess()
     {
-        base.RecordSuccess();
-
-        if (CurrentState == CircuitState.HalfOpen)
+        lock (_stateLock)
         {
-            int successfulInHalfOpen = (int?)Metadata.GetValueOrDefault("SuccessfulInHalfOpen") ?? 0;
-            successfulInHalfOpen++;
-            Metadata["SuccessfulInHalfOpen"] = successfulInHalfOpen;
+            base.RecordSuccess();
 
-            if (successfulInHalfOpen >= SuccessThresholdInHalfOpen)
+            if (CurrentState == CircuitState.HalfOpen)
             {
-                CloseCircuit();
+                _successfulInHalfOpen++;
+                Metadata["SuccessfulInHalfOpen"] = _successfulInHalfOpen;
+
+                if (_successfulInHalfOpen >= SuccessThresholdInHalfOpen)
+                {
+                    CloseCircuit();
+                }
             }
-        }
-        else if (CurrentState == CircuitState.Closed)
-        {
-            ConsecutiveFailures = 0;
+            else if (CurrentState == CircuitState.Closed)
+            {
+                ConsecutiveFailures = 0;
+            }
         }
     }
 
@@ -153,19 +157,22 @@ public sealed class CircuitBreakerPolicy : ResiliencyPolicy
     /// </summary>
     public override void RecordFailure()
     {
-        base.RecordFailure();
-
-        if (CurrentState == CircuitState.Closed)
+        lock (_stateLock)
         {
-            ConsecutiveFailures++;
-            if (ConsecutiveFailures >= FailureThreshold)
+            base.RecordFailure();
+
+            if (CurrentState == CircuitState.Closed)
+            {
+                ConsecutiveFailures++;
+                if (ConsecutiveFailures >= FailureThreshold)
+                {
+                    OpenCircuit();
+                }
+            }
+            else if (CurrentState == CircuitState.HalfOpen)
             {
                 OpenCircuit();
             }
-        }
-        else if (CurrentState == CircuitState.HalfOpen)
-        {
-            OpenCircuit();
         }
     }
 
@@ -174,10 +181,13 @@ public sealed class CircuitBreakerPolicy : ResiliencyPolicy
     /// </summary>
     public void AttemptReset()
     {
-        if (CurrentState == CircuitState.Open &&
-            DateTime.UtcNow - _lastStateChange >= OpenDuration)
+        lock (_stateLock)
         {
-            TransitionToHalfOpen();
+            if (CurrentState == CircuitState.Open &&
+                DateTime.UtcNow - _lastStateChange >= OpenDuration)
+            {
+                TransitionToHalfOpen();
+            }
         }
     }
 
@@ -186,10 +196,13 @@ public sealed class CircuitBreakerPolicy : ResiliencyPolicy
     /// </summary>
     private void OpenCircuit()
     {
-        _circuitBreakerTrips++;
-        CurrentState = CircuitState.Open;
-        Metadata["CircuitState"] = CurrentState;
-        Metadata["OpenedAt"] = DateTime.UtcNow;
+        lock (_stateLock)
+        {
+            _circuitBreakerTrips++;
+            CurrentState = CircuitState.Open;
+            Metadata["CircuitState"] = CurrentState;
+            Metadata["OpenedAt"] = DateTime.UtcNow;
+        }
     }
 
     /// <summary>
@@ -197,9 +210,13 @@ public sealed class CircuitBreakerPolicy : ResiliencyPolicy
     /// </summary>
     private void TransitionToHalfOpen()
     {
-        CurrentState = CircuitState.HalfOpen;
-        Metadata["CircuitState"] = CurrentState;
-        Metadata["SuccessfulInHalfOpen"] = 0;
+        lock (_stateLock)
+        {
+            CurrentState = CircuitState.HalfOpen;
+            _successfulInHalfOpen = 0;
+            Metadata["CircuitState"] = CurrentState;
+            Metadata["SuccessfulInHalfOpen"] = _successfulInHalfOpen;
+        }
     }
 
     /// <summary>
@@ -207,10 +224,13 @@ public sealed class CircuitBreakerPolicy : ResiliencyPolicy
     /// </summary>
     private void CloseCircuit()
     {
-        CurrentState = CircuitState.Closed;
-        Metadata["CircuitState"] = CurrentState;
-        ConsecutiveFailures = 0;
-        Metadata["ClosedAt"] = DateTime.UtcNow;
+        lock (_stateLock)
+        {
+            CurrentState = CircuitState.Closed;
+            Metadata["CircuitState"] = CurrentState;
+            ConsecutiveFailures = 0;
+            Metadata["ClosedAt"] = DateTime.UtcNow;
+        }
     }
 
     /// <summary>
@@ -218,8 +238,11 @@ public sealed class CircuitBreakerPolicy : ResiliencyPolicy
     /// </summary>
     public void ManualReset()
     {
-        CloseCircuit();
-        ResetStatistics();
+        lock (_stateLock)
+        {
+            CloseCircuit();
+            ResetStatistics();
+        }
     }
 
     /// <summary>

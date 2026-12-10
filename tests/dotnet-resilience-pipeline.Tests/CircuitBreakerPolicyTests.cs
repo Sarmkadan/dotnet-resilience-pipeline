@@ -4,6 +4,7 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System.Threading.Tasks;
 using DotNetResiliencePipeline.Domain.Policies;
 using FluentAssertions;
 using Xunit;
@@ -109,5 +110,23 @@ public sealed class CircuitBreakerPolicyTests
         policy.CurrentState.Should().Be(CircuitBreakerPolicy.CircuitState.Closed);
         policy.ConsecutiveFailures.Should().Be(0);
         policy.TotalExecutions.Should().Be(0);
+    }
+
+    /// <summary>
+    /// Verifies that concurrent RecordFailure calls at the failure threshold open the circuit exactly once without throwing.
+    /// </summary>
+    [Fact]
+    public void RecordFailure_FromParallelCallsAtThreshold_OpensCircuitExactlyOnce()
+    {
+        // Arrange
+        const int iterations = 1000;
+        var policy = new CircuitBreakerPolicy("stress-cb") { FailureThreshold = iterations };
+
+        // Act
+        Action act = () => Parallel.For(0, iterations, _ => policy.RecordFailure());
+
+        // Assert
+        act.Should().NotThrow();
+        policy.CircuitBreakerTrips.Should().Be(1);
     }
 }
