@@ -132,7 +132,8 @@ public sealed class MetricsExporter
         foreach (var p in snapshot.PolicySnapshots)
         {
             var labels = BuildPolicyLabels(p);
-            sb.AppendLine($"resilience_policy_executions_total{{{labels}}} {p.TotalExecutions} {ts}");
+            sb.AppendLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"resilience_policy_executions_total{{{labels}}} {p.TotalExecutions} {ts}"));
         }
 
         sb.AppendLine("# HELP resilience_policy_success_rate Success rate per policy (0-100)");
@@ -140,7 +141,8 @@ public sealed class MetricsExporter
         foreach (var p in snapshot.PolicySnapshots)
         {
             var labels = BuildPolicyLabels(p);
-            sb.AppendLine($"resilience_policy_success_rate{{{labels}}} {p.SuccessRate:F4} {ts}");
+            sb.AppendLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"resilience_policy_success_rate{{{labels}}} {p.SuccessRate:F4} {ts}"));
         }
 
         // Circuit-breaker-specific state gauge (0=Closed, 1=Open, 2=HalfOpen)
@@ -165,7 +167,8 @@ public sealed class MetricsExporter
                     : -1;
 
                 var labels = BuildPolicyLabels(p);
-                sb.AppendLine($"resilience_circuit_breaker_state{{{labels}}} {stateValue} {ts}");
+                sb.AppendLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"resilience_circuit_breaker_state{{{labels}}} {stateValue} {ts}"));
             }
         }
 
@@ -179,11 +182,12 @@ public sealed class MetricsExporter
     {
         sb.AppendLine($"# HELP {name} {help}");
         sb.AppendLine($"# TYPE {name} {type}");
-        sb.AppendLine($"{name} {value:G} {timestamp}");
+        sb.AppendLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{name} {value:G} {timestamp}"));
     }
 
     private static string BuildPolicyLabels(PolicySnapshot p)
-        => $"policy_id=\"{p.PolicyId}\",policy_name=\"{EscapePrometheusLabel(p.PolicyName)}\",policy_type=\"{p.PolicyType}\"";
+        => $"policy_id=\"{EscapePrometheusLabel(p.PolicyId)}\",policy_name=\"{EscapePrometheusLabel(p.PolicyName)}\",policy_type=\"{EscapePrometheusLabel(p.PolicyType)}\"";
 
     private static PolicyExport MapPolicySnapshot(PolicySnapshot p) => new()
     {

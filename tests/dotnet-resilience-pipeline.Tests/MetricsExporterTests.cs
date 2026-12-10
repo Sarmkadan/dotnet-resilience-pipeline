@@ -203,4 +203,126 @@ public sealed class MetricsExporterTests
 
         act.Should().Throw<ArgumentNullException>();
     }
+
+    /// <summary>
+    /// Tests that Prometheus sample values use '.' as the decimal separator under the de-DE culture and contain no ','.
+    /// </summary>
+    [Fact]
+    public void ExportPrometheus_DeDeCulture_SampleValuesUseDotDecimalSeparator()
+    {
+        var originalCulture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+            // Guard: if culture data is unavailable the fallback would make this test pass without proving anything.
+            System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator.Should().Be(",");
+
+            var exporter = new MetricsExporter();
+            var snapshot = BuildSnapshotWithSuccessRate(99.5);
+
+            var prom = exporter.ExportPrometheus(snapshot);
+
+            prom.Should().Contain("resilience_pipeline_success_rate 99.5 ");
+            prom.Should().Contain("} 99.5000 ");
+
+            var sampleValues = prom
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Where(line => !line.StartsWith('#'))
+                .Select(ExtractSampleValue)
+                .ToList();
+
+            sampleValues.Should().NotBeEmpty();
+            sampleValues.Should().OnlyContain(v => !v.Contains(','));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = originalCulture;
+        }
+    }
+
+    /// <summary>
+    /// Tests that a policy name containing a double quote is escaped in Prometheus label values.
+    /// </summary>
+    [Fact]
+    public void ExportPrometheus_PolicyNameWithQuote_IsEscaped()
+    {
+        var exporter = new MetricsExporter();
+        var snapshot = BuildSnapshotWithPolicy(policyName: "say \"hi\"");
+
+        var prom = exporter.ExportPrometheus(snapshot);
+
+        prom.Should().Contain("policy_name=\"say \\\"hi\\\"\"");
+        prom.Should().NotContain("policy_name=\"say \"hi\"\"");
+    }
+
+    /// <summary>
+    /// Tests that a policy identifier containing a double quote is escaped in Prometheus label values.
+    /// </summary>
+    [Fact]
+    public void ExportPrometheus_PolicyIdWithQuote_IsEscaped()
+    {
+        var exporter = new MetricsExporter();
+        var snapshot = BuildSnapshotWithPolicy(policyId: "id\"x");
+
+        var prom = exporter.ExportPrometheus(snapshot);
+
+        prom.Should().Contain("policy_id=\"id\\\"x\"");
+    }
+
+    /// <summary>
+    /// Builds a snapshot with one circuit breaker policy and the given success rate for both pipeline and policy levels.
+    /// </summary>
+    /// <param name="successRate">Success rate (0–100) assigned to the pipeline and the policy.</param>
+    /// <returns>A configured <see cref="PipelineMetricsSnapshot"/>.</returns>
+    private static PipelineMetricsSnapshot BuildSnapshotWithSuccessRate(double successRate) =>
+        BuildSnapshotWithPolicy(successRate: successRate);
+
+    /// <summary>
+    /// Builds a snapshot containing one circuit breaker policy with the given identifiers and success rate.
+    /// </summary>
+    /// <param name="policyId">Policy identifier written into the label set.</param>
+    /// <param name="policyName">Policy name written into the label set.</param>
+    /// <param name="successRate">Success rate (0–100) assigned to the pipeline and the policy.</param>
+    /// <returns>A configured <see cref="PipelineMetricsSnapshot"/>.</returns>
+    private static PipelineMetricsSnapshot BuildSnapshotWithPolicy(
+        string policyId = "id-0", string policyName = "policy-0", double successRate = 95.0) =>
+        new PipelineMetricsSnapshot
+        {
+            TotalExecutions = 1000,
+            SuccessfulExecutions = 995,
+            FailedExecutions = 5,
+            SuccessRate = successRate,
+            RetryCount = 30,
+            CircuitBreakerTrips = 2,
+            TimeoutCount = 5,
+            PolicySnapshots = new List<PolicySnapshot>
+            {
+                new PolicySnapshot
+                {
+                    PolicyId = policyId,
+                    PolicyName = policyName,
+                    PolicyType = nameof(CircuitBreakerPolicy),
+                    IsEnabled = true,
+                    TotalExecutions = 500,
+                    SuccessfulExecutions = 497,
+                    FailedExecutions = 3,
+                    SuccessRate = successRate,
+                    SnapshotTime = DateTime.UtcNow,
+                    Metadata = new Dictionary<string, object> { { "CircuitState", "Closed" } }
+                }
+            }
+        };
+
+    /// <summary>
+    /// Extracts the sample value token from a Prometheus sample line, skipping the label set and taking the first token after it.
+    /// </summary>
+    /// <param name="line">A non-comment sample line in the form <c>name{labels} value [timestamp]</c>.</param>
+    /// <returns>The raw value token as written by the exporter.</returns>
+    private static string ExtractSampleValue(string line)
+    {
+        var afterLabels = line.Contains('}')
+            ? line[(line.LastIndexOf('}') + 1)..]
+            : line[(line.IndexOf(' ') + 1)..];
+        return afterLabels.Trim().Split(' ')[0];
+    }
 }
