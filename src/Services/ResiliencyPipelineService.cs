@@ -275,9 +275,7 @@ public sealed class ResiliencyPipelineService : IPipelineMetrics
             {
                 await _executeThroughCircuitBreakerAsync(
                     circuitBreaker,
-                    _trackDelegate<object>(
-                        async _ => { await operation(CancellationToken.None); return (object)null!; },
-                        tracker),
+                    ct => _executeWithRetryTimeoutBulkhead(tracked, ct, retry, timeout, bulkhead),
                     cancellationToken);
             }
             else
@@ -297,16 +295,56 @@ public sealed class ResiliencyPipelineService : IPipelineMetrics
         catch (Exception ex)
         {
             stopwatch.Stop();
-            RecordFailedExecution();
 
             if (_isPipelineFailure(ex, tracker))
             {
+                RecordFailedExecution();
                 throw new PipelineExecutionException(
                     _pipelineFailureMessage(ex),
                     ex,
                     executionId,
-                    _describeAppliedPolicies(circuitBreaker, retry, timeout, bulkhead, fallback: null));
+                    _describeAppliedPolicies(circuitBreaker, retry, timeout, bulkhead, fallback));
             }
+
+            if (fallback?.IsEnabled == true)
+            {
+                PolicyResult<object> fallbackResult;
+                try
+                {
+                    fallbackResult = await _fallbackService.ExecuteAsync<object>(fallback, ex, stopwatch.ElapsedMilliseconds, cancellationToken);
+                }
+                catch (InvalidPolicyConfigurationException configEx)
+                {
+                    RecordFailedExecution();
+                    throw new PipelineExecutionException(
+                        _pipelineFailureMessage(configEx),
+                        configEx,
+                        executionId,
+                        _describeAppliedPolicies(circuitBreaker, retry, timeout, bulkhead, fallback));
+                }
+                catch (Exception)
+                {
+                    // The fallback itself failed, so the execution failed.
+                    RecordFailedExecution();
+                    throw;
+                }
+
+                if (fallbackResult.IsSuccess)
+                {
+                    lock (_lockObj)
+                    {
+                        TotalExecutions++;
+                        SuccessfulExecutions++;
+                    }
+
+                    var recovered = PolicyResult.Success(fallback.Name, stopwatch.ElapsedMilliseconds);
+                    recovered.Exception = ex;
+                    recovered.Metadata["FallbackUsed"] = true;
+                    return recovered;
+                }
+            }
+
+            RecordFailedExecution();
 
             if (ex is ResiliencyException)
             {
