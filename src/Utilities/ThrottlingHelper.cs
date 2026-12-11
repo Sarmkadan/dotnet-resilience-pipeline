@@ -96,7 +96,9 @@ public sealed class ThrottlingHelper
         if (_throttles.TryGetValue(policyName, out var throttle))
         {
             UpdateLru(policyName);
-            return throttle.GetStatistics();
+            var stats = throttle.GetStatistics();
+            stats.PolicyName = policyName;
+            return stats;
         }
 
         return new ThrottleStatistics { PolicyName = policyName };
@@ -115,7 +117,12 @@ public sealed class ThrottlingHelper
 
         return _throttles.ToDictionary(
             x => x.Key,
-            x => x.Value.GetStatistics());
+            x =>
+            {
+                var stats = x.Value.GetStatistics();
+                stats.PolicyName = x.Key;
+                return stats;
+            });
     }
 
     /// <summary>
