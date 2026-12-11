@@ -88,12 +88,17 @@ public sealed class ExecutionHistoryRepository
     private readonly List<ExecutionRecord> _history;
     private readonly object _lockObj = new object();
     private readonly int _maxRetentionMinutes;
+    private readonly int _maxRecords;
     private DateTime _lastCleanup = DateTime.UtcNow;
 
     /// <summary>
     /// The default number of minutes execution records are retained.
     /// </summary>
     public const int DefaultRetentionMinutes = 60;
+    /// <summary>
+    /// The default maximum number of execution records held in memory. When exceeded, the oldest records are dropped.
+    /// </summary>
+    public const int DefaultMaxRecords = 10_000;
     /// <summary>
     /// The interval, in minutes, between automatic cleanups of expired execution records.
     /// </summary>
@@ -107,10 +112,16 @@ public sealed class ExecutionHistoryRepository
     /// Initializes a new instance of the <see cref="ExecutionHistoryRepository"/> class.
     /// </summary>
     /// <param name="maxRetentionMinutes">How long, in minutes, records are kept before cleanup removes them.</param>
-    public ExecutionHistoryRepository(int maxRetentionMinutes = DefaultRetentionMinutes)
+    /// <param name="maxRecords">The maximum number of records held at once. Each <see cref="Record"/> call that exceeds it drops the oldest records. Must be greater than zero.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxRecords"/> is less than or equal to zero.</exception>
+    public ExecutionHistoryRepository(int maxRetentionMinutes = DefaultRetentionMinutes, int maxRecords = DefaultMaxRecords)
     {
+        if (maxRecords <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxRecords), maxRecords, "Maximum record count must be greater than zero.");
+
         _history = new List<ExecutionRecord>();
         _maxRetentionMinutes = maxRetentionMinutes;
+        _maxRecords = maxRecords;
     }
 
     /// <summary>
@@ -135,6 +146,13 @@ public sealed class ExecutionHistoryRepository
         lock (_lockObj)
         {
             _history.Add(record);
+
+            if (_history.Count > _maxRecords)
+            {
+                // Records are appended in chronological order, so the oldest ones sit at the front.
+                _history.RemoveRange(0, _history.Count - _maxRecords);
+            }
+
             _performCleanupIfNeeded();
         }
     }
