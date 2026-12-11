@@ -83,6 +83,15 @@ public sealed class DotnetResiliencePipelineOptions
         public int SuccessThresholdInHalfOpen { get; set; } = 3;
 
         /// <summary>
+        /// Maximum number of concurrent probe calls admitted while the circuit is half-open.
+        /// Must be at least 1; calls beyond this limit are rejected with CircuitBreakerOpenException.
+        /// Applied to the CircuitBreakerService registered by AddResiliencePipelineWithOptions, not to CircuitBreakerPolicy.
+        /// Default: 1
+        /// </summary>
+        [Range(1, int.MaxValue, ErrorMessage = "HalfOpenMaxProbes must be at least 1")]
+        public int HalfOpenMaxProbes { get; set; } = 1;
+
+        /// <summary>
         /// Converts to CircuitBreakerPolicy configuration.
         /// </summary>
         public CircuitBreakerPolicy ToPolicy(string name)
@@ -99,10 +108,10 @@ public sealed class DotnetResiliencePipelineOptions
         /// <summary>
         /// Returns a string representation of the CircuitBreakerOptions.
         /// </summary>
-        /// <returns>A string in the format: CircuitBreakerOptions { FailureThreshold = value, OpenDurationSeconds = value, SuccessThresholdInHalfOpen = value }</returns>
+        /// <returns>A string in the format: CircuitBreakerOptions { FailureThreshold = value, OpenDurationSeconds = value, SuccessThresholdInHalfOpen = value, HalfOpenMaxProbes = value }</returns>
         public override string ToString()
         {
-            return $"CircuitBreakerOptions {{ FailureThreshold = {FailureThreshold}, OpenDurationSeconds = {OpenDurationSeconds}, SuccessThresholdInHalfOpen = {SuccessThresholdInHalfOpen} }}";
+            return $"CircuitBreakerOptions {{ FailureThreshold = {FailureThreshold}, OpenDurationSeconds = {OpenDurationSeconds}, SuccessThresholdInHalfOpen = {SuccessThresholdInHalfOpen}, HalfOpenMaxProbes = {HalfOpenMaxProbes} }}";
         }
     }
 
@@ -240,6 +249,15 @@ public sealed class DotnetResiliencePipelineOptions
         public int MaxQueueLength { get; set; } = 50;
 
         /// <summary>
+        /// Maximum time (in seconds) a queued request waits for a free slot before it is rejected.
+        /// Must be between 1 and 2147483, the largest value whose millisecond count fits the
+        /// Int32 timeout accepted by SemaphoreSlim.WaitAsync.
+        /// Default: 30
+        /// </summary>
+        [Range(1, 2147483, ErrorMessage = "MaxQueueWaitTimeoutSeconds must be between 1 and 2147483")]
+        public int MaxQueueWaitTimeoutSeconds { get; set; } = 30;
+
+        /// <summary>
         /// Converts to BulkheadPolicy configuration.
         /// </summary>
         public BulkheadPolicy ToPolicy(string name)
@@ -248,17 +266,18 @@ public sealed class DotnetResiliencePipelineOptions
             return new BulkheadPolicy(name)
             {
                 MaxParallelization = MaxParallelization,
-                MaxQueueLength = MaxQueueLength
+                MaxQueueLength = MaxQueueLength,
+                MaxQueueWaitTimeout = TimeSpan.FromSeconds(MaxQueueWaitTimeoutSeconds)
             };
         }
 
         /// <summary>
         /// Returns a string representation of the BulkheadOptions.
         /// </summary>
-        /// <returns>A string in the format: BulkheadOptions { MaxParallelization = value, MaxQueueLength = value }</returns>
+        /// <returns>A string in the format: BulkheadOptions { MaxParallelization = value, MaxQueueLength = value, MaxQueueWaitTimeoutSeconds = value }</returns>
         public override string ToString()
         {
-            return string.Create(CultureInfo.InvariantCulture, $"BulkheadOptions {{ MaxParallelization = {MaxParallelization}, MaxQueueLength = {MaxQueueLength} }}");
+            return string.Create(CultureInfo.InvariantCulture, $"BulkheadOptions {{ MaxParallelization = {MaxParallelization}, MaxQueueLength = {MaxQueueLength}, MaxQueueWaitTimeoutSeconds = {MaxQueueWaitTimeoutSeconds} }}");
         }
     }
 

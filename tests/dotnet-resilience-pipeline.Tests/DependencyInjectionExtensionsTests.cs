@@ -7,9 +7,12 @@
 using DotNetResiliencePipeline.Configuration;
 using DotNetResiliencePipeline.Data;
 using DotNetResiliencePipeline.Domain.Policies;
+using DotNetResiliencePipeline.Exceptions;
 using DotNetResiliencePipeline.Services;
 using FluentAssertions;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Xunit;
 using static DotNetResiliencePipeline.Configuration.DotnetResiliencePipelineOptions;
 
@@ -120,6 +123,93 @@ public sealed class DependencyInjectionExtensionsTests
 
         registeredPolicy.Should().NotBeNull();
         registeredPolicy.Should().Be(policy);
+    }
+
+    [Fact]
+    public async Task AddResiliencePipelineWithOptions_ConfigurationValues_ReachBulkheadPolicyAndCircuitBreakerService()
+    {
+        // Arrange
+        var configuration = BuildResilienceConfiguration(
+            ("Bulkhead:MaxQueueWaitTimeoutSeconds", "45"),
+            ("CircuitBreaker:HalfOpenMaxProbes", "2"));
+
+        var services = new ServiceCollection();
+        services.Configure<DotnetResiliencePipelineOptions>(configuration.GetSection("DotnetResiliencePipeline"));
+        services.AddResiliencePipelineWithOptions(_ => { });
+        using var provider = services.BuildServiceProvider();
+
+        // Act
+        var pipeline = provider.GetRequiredService<ResiliencyPipelineService>();
+        var bulkhead = pipeline.GetPolicyByName("default-bulkhead") as BulkheadPolicy;
+        var circuitBreakerService = provider.GetRequiredService<CircuitBreakerService>();
+
+        // Assert: the pipeline's bulkhead policy carries the configured queue wait
+        bulkhead.Should().NotBeNull();
+        bulkhead!.MaxQueueWaitTimeout.Should().Be(TimeSpan.FromSeconds(45));
+
+        // Assert: two probes are admitted concurrently in half-open, a third is rejected
+        var policy = new CircuitBreakerPolicy("cb-di-probes")
+        {
+            FailureThreshold = 1,
+            OpenDuration = TimeSpan.Zero
+        };
+        policy.RecordFailure();
+        policy.AttemptReset();
+
+        var probeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probesStarted = 0;
+        Func<CancellationToken, Task<int>> probe = async ct =>
+        {
+            Interlocked.Increment(ref probesStarted);
+            await probeGate.Task.ConfigureAwait(false);
+            return 1;
+        };
+
+        var admittedProbes = new List<Task<int>>
+        {
+            circuitBreakerService.ExecuteAsync(policy, probe),
+            circuitBreakerService.ExecuteAsync(policy, probe)
+        };
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (Volatile.Read(ref probesStarted) < 2 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(5);
+        }
+
+        Func<Task> thirdProbe = () => circuitBreakerService.ExecuteAsync(policy, probe);
+        await thirdProbe.Should().ThrowAsync<CircuitBreakerOpenException>();
+
+        probeGate.SetResult();
+        await Task.WhenAll(admittedProbes);
+    }
+
+    [Fact]
+    public void AddResiliencePipelineWithOptions_InvalidConfigurationValues_FailOptionsValidation()
+    {
+        // Arrange
+        var configuration = BuildResilienceConfiguration(
+            ("Bulkhead:MaxQueueWaitTimeoutSeconds", "0"),
+            ("CircuitBreaker:HalfOpenMaxProbes", "0"));
+
+        var services = new ServiceCollection();
+        services.Configure<DotnetResiliencePipelineOptions>(configuration.GetSection("DotnetResiliencePipeline"));
+        services.AddResiliencePipelineWithOptions(_ => { });
+        using var provider = services.BuildServiceProvider();
+
+        // Act
+        Action act = () => _ = provider.GetRequiredService<IOptions<DotnetResiliencePipelineOptions>>().Value;
+
+        // Assert
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    private static IConfiguration BuildResilienceConfiguration(params (string Key, string Value)[] values)
+    {
+        var entries = values.ToDictionary(v => $"DotnetResiliencePipeline:{v.Key}", v => (string?)v.Value);
+        return new ConfigurationBuilder()
+            .AddInMemoryCollection(entries)
+            .Build();
     }
 
     private class TestPolicy : ResiliencyPolicy

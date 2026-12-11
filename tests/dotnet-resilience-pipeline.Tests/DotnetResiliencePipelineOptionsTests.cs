@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using DotNetResiliencePipeline.Configuration;
+using DotNetResiliencePipeline.Domain.Policies;
 using FluentAssertions;
 using Xunit;
 
@@ -99,5 +100,82 @@ public class DotnetResiliencePipelineOptionsTests
 
         // Assert
         action.Should().Throw<Exception>(); // Specifically, it will be an ArgumentOutOfRangeException from TimeOnly constructor
+    }
+
+    [Fact]
+    public void BulkheadOptions_ToPolicy_ShouldApplyMaxQueueWaitTimeout()
+    {
+        // Arrange
+        var options = new DotnetResiliencePipelineOptions.BulkheadOptions
+        {
+            MaxQueueWaitTimeoutSeconds = 45
+        };
+
+        // Act
+        var policy = options.ToPolicy("test-bulkhead");
+
+        // Assert
+        policy.MaxQueueWaitTimeout.Should().Be(TimeSpan.FromSeconds(45));
+    }
+
+    [Fact]
+    public void BulkheadOptions_Defaults_ShouldMatchBulkheadPolicyDefaultQueueWaitTimeout()
+    {
+        // Arrange
+        var options = new DotnetResiliencePipelineOptions.BulkheadOptions();
+
+        // Act
+        var policy = options.ToPolicy("test-bulkhead");
+
+        // Assert
+        policy.MaxQueueWaitTimeout.Should().Be(BulkheadPolicy.DefaultMaxQueueWaitTimeout);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Validator_HalfOpenMaxProbesBelowOne_ShouldFail(int probes)
+    {
+        // Arrange
+        var options = new DotnetResiliencePipelineOptions();
+        options.CircuitBreaker.HalfOpenMaxProbes = probes;
+
+        // Act
+        var result = new DotnetResiliencePipelineOptionsValidator().Validate(null, options);
+
+        // Assert
+        result.Failed.Should().BeTrue();
+        result.FailureMessage.Should().Contain("CircuitBreaker.HalfOpenMaxProbes");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    [InlineData(2147484)]
+    public void Validator_MaxQueueWaitTimeoutSecondsOutOfRange_ShouldFail(int seconds)
+    {
+        // Arrange
+        var options = new DotnetResiliencePipelineOptions();
+        options.Bulkhead.MaxQueueWaitTimeoutSeconds = seconds;
+
+        // Act
+        var result = new DotnetResiliencePipelineOptionsValidator().Validate(null, options);
+
+        // Assert
+        result.Failed.Should().BeTrue();
+        result.FailureMessage.Should().Contain("Bulkhead.MaxQueueWaitTimeoutSeconds");
+    }
+
+    [Fact]
+    public void Validator_DefaultsForNewSettings_ShouldSucceed()
+    {
+        // Arrange
+        var options = new DotnetResiliencePipelineOptions();
+
+        // Act
+        var result = new DotnetResiliencePipelineOptionsValidator().Validate(null, options);
+
+        // Assert
+        result.Succeeded.Should().BeTrue();
     }
 }

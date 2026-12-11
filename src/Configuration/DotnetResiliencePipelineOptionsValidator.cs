@@ -22,6 +22,7 @@ public sealed class DotnetResiliencePipelineOptionsValidator : IValidateOptions<
     private const int MaxOpenDurationSeconds = 3600;
     private const int MinSuccessThresholdInHalfOpen = 1;
     private const int MaxSuccessThresholdInHalfOpen = 100;
+    private const int MinHalfOpenMaxProbes = 1;
     private const int MinRetries = 0;
     private const int MaxRetries = 20;
     private const int MinInitialDelayMs = 1;
@@ -38,6 +39,8 @@ public sealed class DotnetResiliencePipelineOptionsValidator : IValidateOptions<
     private const int MaxParallelization = 1000;
     private const int MinQueueLength = 0;
     private const int MaxQueueLength = 10000;
+    private const int MinQueueWaitTimeoutSeconds = 1;
+    private const int MaxQueueWaitTimeoutSeconds = 2147483;
     private const int MinFallbackTimeoutSeconds = 1;
     private const int MaxFallbackTimeoutSeconds = 60;
 
@@ -114,6 +117,11 @@ public sealed class DotnetResiliencePipelineOptionsValidator : IValidateOptions<
             return ValidateOptionsResult.Fail($"CircuitBreaker.SuccessThresholdInHalfOpen must be between {MinSuccessThresholdInHalfOpen} and {MaxSuccessThresholdInHalfOpen}");
         }
 
+        if (options.HalfOpenMaxProbes < MinHalfOpenMaxProbes)
+        {
+            return ValidateOptionsResult.Fail($"CircuitBreaker.HalfOpenMaxProbes must be at least {MinHalfOpenMaxProbes}");
+        }
+
         return ValidateOptionsResult.Success;
     }
 
@@ -172,6 +180,11 @@ public sealed class DotnetResiliencePipelineOptionsValidator : IValidateOptions<
         if (options.MaxQueueLength < MinQueueLength || options.MaxQueueLength > MaxQueueLength)
         {
             return ValidateOptionsResult.Fail($"Bulkhead.MaxQueueLength must be between {MinQueueLength} and {MaxQueueLength}");
+        }
+
+        if (options.MaxQueueWaitTimeoutSeconds < MinQueueWaitTimeoutSeconds || options.MaxQueueWaitTimeoutSeconds > MaxQueueWaitTimeoutSeconds)
+        {
+            return ValidateOptionsResult.Fail($"Bulkhead.MaxQueueWaitTimeoutSeconds must be between {MinQueueWaitTimeoutSeconds} and {MaxQueueWaitTimeoutSeconds}");
         }
 
         return ValidateOptionsResult.Success;

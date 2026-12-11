@@ -11,6 +11,7 @@ using DotNetResiliencePipeline.Formatters;
 using DotNetResiliencePipeline.Integration;
 using DotNetResiliencePipeline.Services;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace DotNetResiliencePipeline.Configuration;
@@ -96,8 +97,14 @@ public static class DependencyInjectionExtensions
         services.AddSingleton<PolicyRepository>();
         services.AddSingleton<ExecutionHistoryRepository>();
 
-        // Register services
-        services.AddSingleton<CircuitBreakerService>();
+        // Register services; CircuitBreakerService takes its half-open probe limit from options
+        services.AddSingleton(provider =>
+        {
+            var options = provider.GetRequiredService<IOptions<DotnetResiliencePipelineOptions>>().Value;
+            return new CircuitBreakerService(
+                provider.GetService<ILogger<CircuitBreakerService>>(),
+                options.CircuitBreaker.HalfOpenMaxProbes);
+        });
         services.AddSingleton<IRetryService, RetryService>();
         services.AddSingleton<TimeoutService>();
         services.AddSingleton<BulkheadService>();
@@ -144,7 +151,11 @@ public static class DependencyInjectionExtensions
                 policy.JitterFactor = configured.JitterFactor;
             });
 
-            builder.WithBulkhead("default-bulkhead", options.Bulkhead.MaxParallelization, options.Bulkhead.MaxQueueLength);
+            builder.WithBulkhead("default-bulkhead", options.Bulkhead.MaxParallelization, options.Bulkhead.MaxQueueLength, policy =>
+            {
+                var configured = options.Bulkhead.ToPolicy(policy.Name);
+                policy.MaxQueueWaitTimeout = configured.MaxQueueWaitTimeout;
+            });
             builder.WithTimeout("default-timeout", TimeSpan.FromSeconds(options.Timeout.TimeoutSeconds));
 
             return builder.Build();
