@@ -95,6 +95,13 @@ public sealed class CircuitBreakerService
             {
                 // This thread performs the transition.
                 policy.AttemptReset();
+
+                // OpenDuration has not elapsed yet, so nothing transitioned. Release the claim;
+                // otherwise the stale Entered flag blocks every later probe once the duration passes.
+                if (policy.CurrentState == CircuitBreakerPolicy.CircuitState.Open)
+                {
+                    Interlocked.Exchange(ref entry.Entered, 0);
+                }
             }
             else
             {
