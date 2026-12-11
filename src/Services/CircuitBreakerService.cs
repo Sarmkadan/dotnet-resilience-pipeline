@@ -225,8 +225,7 @@ public sealed class CircuitBreakerService
     public void OpenCircuit(CircuitBreakerPolicy policy)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        // Simulate opening by setting high failure count.
-        policy.RecordFailure();
+        policy.Isolate();
     }
 
     /// <summary>

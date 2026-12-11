@@ -71,6 +71,12 @@ public sealed class CircuitBreakerPolicy : ResiliencyPolicy
     private int _successThresholdInHalfOpen = 3; // backing field
 
     /// <summary>
+    /// <c>true</c> while the circuit is manually isolated via <see cref="Isolate"/>.
+    /// Isolated circuits stay Open regardless of <see cref="OpenDuration"/> until <see cref="ManualReset"/> is called.
+    /// </summary>
+    public bool IsIsolated { get; private set; }
+
+    /// <summary>
     /// Current state of the circuit.
     /// </summary>
     public CircuitState CurrentState
@@ -184,10 +190,27 @@ public sealed class CircuitBreakerPolicy : ResiliencyPolicy
         lock (_stateLock)
         {
             if (CurrentState == CircuitState.Open &&
+                !IsIsolated &&
                 DateTime.UtcNow - _lastStateChange >= OpenDuration)
             {
                 TransitionToHalfOpen();
             }
+        }
+    }
+
+    /// <summary>
+    /// Forces the circuit to Open and keeps it there until <see cref="ManualReset"/> is called,
+    /// ignoring <see cref="OpenDuration"/>. Does not increment <see cref="CircuitBreakerTrips"/>.
+    /// Calling it on an already isolated circuit has no further effect.
+    /// </summary>
+    public void Isolate()
+    {
+        lock (_stateLock)
+        {
+            IsIsolated = true;
+            CurrentState = CircuitState.Open;
+            Metadata["CircuitState"] = CurrentState;
+            Metadata["OpenedAt"] = DateTime.UtcNow;
         }
     }
 
@@ -234,12 +257,13 @@ public sealed class CircuitBreakerPolicy : ResiliencyPolicy
     }
 
     /// <summary>
-    /// Manually resets the circuit to closed state.
+    /// Manually resets the circuit to closed state and clears isolation.
     /// </summary>
     public void ManualReset()
     {
         lock (_stateLock)
         {
+            IsIsolated = false;
             CloseCircuit();
             ResetStatistics();
         }
@@ -257,7 +281,8 @@ public sealed class CircuitBreakerPolicy : ResiliencyPolicy
             { "ConsecutiveFailures", ConsecutiveFailures },
             { "FailureThreshold", FailureThreshold },
             { "CircuitBreakerTrips", CircuitBreakerTrips },
-            { "TimeUntilHalfOpen", TimeUntilHalfOpen?.TotalSeconds ?? -1 }
+            { "TimeUntilHalfOpen", TimeUntilHalfOpen?.TotalSeconds ?? -1 },
+            { "IsIsolated", IsIsolated }
         };
         return baseSnapshot;
     }
